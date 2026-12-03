@@ -1,5 +1,7 @@
 # Git GUI Plus — 核心功能深度设计文档 (JetBrains 对标版)
 
+设计交付：[产品原型设计](docs/prototype-design.md) · [技术实施方案](docs/implementation-plan.md) · [可交互设计稿](docs/design.html)。将 `docs/design.html` 下载后在浏览器中打开即可体验；原型不连接真实 Git 仓库。
+
 ## 1. 核心设计理念：从"查看差异"到"解决冲突"
 
 VSCode 原生 Git 体验侧重于 *Inspect（检查）*，而 JetBrains 侧重于 *Resolve（解决）*。本插件的设计重心必须转移到后者。
