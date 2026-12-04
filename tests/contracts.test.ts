@@ -47,6 +47,28 @@ test('Diff 请求要求完整快照身份和字符串路径', () => {
   }), false);
 });
 
+test('保存请求必须包含快照、请求身份及字符串结果/块列表', () => {
+  const request = { type: 'applyMergeResult', sessionId: 'session', snapshotId: 'snapshot',
+    requestId: 'save', result: 'merged\n', resolvedBlockIds: ['block-0'] };
+  assert.equal(isWebviewToHostMessage(request), true);
+  for (const invalid of [{ requestId: '' }, { result: 42 }, { resolvedBlockIds: [42] }, { snapshotId: null }, { result: 'x'.repeat(4 * 1024 * 1024 + 1) }]) {
+    assert.equal(isWebviewToHostMessage({ ...request, ...invalid }), false);
+  }
+  assert.equal(isWebviewToHostMessage({ type: 'copyMergeResult', sessionId: 'session', result: 'copy' }), true);
+  assert.equal(isWebviewToHostMessage({ type: 'showMergeScm', sessionId: 'session' }), true);
+});
+
+test('草稿保留与显式放弃必须携带完整会话和快照身份', () => {
+  const retain = { type: 'retainMergeDraft', sessionId: 'session', snapshotId: 'snapshot', checkpoint: {} };
+  const discard = { type: 'discardMergeDraft', sessionId: 'session', snapshotId: 'snapshot' };
+  assert.equal(isWebviewToHostMessage(retain), true); assert.equal(isWebviewToHostMessage(discard), true);
+  for (const request of [retain, discard]) {
+    assert.equal(isWebviewToHostMessage({ ...request, sessionId: null }), false);
+    assert.equal(isWebviewToHostMessage({ ...request, snapshotId: 42 }), false);
+  }
+  assert.equal(isWebviewToHostMessage({ ...retain, checkpoint: null }), false);
+});
+
 test('未知命令和非对象消息被拒绝', () => {
   assert.equal(isWebviewToHostMessage(null), false);
   assert.equal(isWebviewToHostMessage('git status'), false);

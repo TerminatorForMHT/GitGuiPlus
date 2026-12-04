@@ -1,3 +1,5 @@
+import type { MergeModel } from './domain/merge';
+
 export type StageNumber = 1 | 2 | 3;
 
 export interface IndexStage {
@@ -67,6 +69,8 @@ export interface MergeSnapshot {
   eol: 'LF' | 'CRLF' | 'mixed' | 'none';
   bom: boolean;
   finalNewline: boolean;
+  mergeModel?: MergeModel;
+  autoApply?: boolean;
 }
 
 export interface CompareRef {
@@ -115,11 +119,20 @@ export type HostToWebviewMessage =
   | { type: 'mergeSnapshot'; payload: MergeSnapshot }
   | { type: 'compareSnapshot'; payload: CompareSnapshot }
   | { type: 'diffResult'; requestId: string; payload: DiffResult }
+  | { type: 'mergeSaved'; sessionId: string; requestId: string; status: 'applied' | 'written-not-staged'; message: string }
+  | { type: 'mergeDraftRestored'; sessionId: string; checkpoint: unknown }
+  | { type: 'mergeDraftStale'; sessionId: string; result: string; warning?: string }
+  | { type: 'mergeSaveCancelled'; sessionId: string; requestId: string }
   | { type: 'operationError'; requestId?: string; message: string };
 
 export type WebviewToHostMessage =
   | { type: 'ready'; kind: 'merge' | 'compare' }
   | { type: 'selectConflictFile'; sessionId: string; path: string }
+  | { type: 'retainMergeDraft'; sessionId: string; snapshotId: string; checkpoint: unknown }
+  | { type: 'discardMergeDraft'; sessionId: string; snapshotId: string }
+  | { type: 'copyMergeResult'; sessionId: string; result: string }
+  | { type: 'showMergeScm'; sessionId: string }
+  | { type: 'applyMergeResult'; sessionId: string; snapshotId: string; requestId: string; result: string; resolvedBlockIds: string[] }
   | {
       type: 'requestDiff' | 'openFullDiff';
       sessionId: string;
@@ -139,6 +152,21 @@ export function isWebviewToHostMessage(value: unknown): value is WebviewToHostMe
   }
   if (message.type === 'selectConflictFile') {
     return typeof message.sessionId === 'string' && typeof message.path === 'string';
+  }
+  if (message.type === 'showMergeScm') return typeof message.sessionId === 'string';
+  if (message.type === 'copyMergeResult') return typeof message.sessionId === 'string'
+    && typeof message.result === 'string' && message.result.length <= 4 * 1024 * 1024;
+  if (message.type === 'discardMergeDraft') return typeof message.sessionId === 'string' && typeof message.snapshotId === 'string';
+  if (message.type === 'retainMergeDraft') {
+    return typeof message.sessionId === 'string' && typeof message.snapshotId === 'string'
+      && !!message.checkpoint && typeof message.checkpoint === 'object';
+  }
+  if (message.type === 'applyMergeResult') {
+    return typeof message.sessionId === 'string' && typeof message.snapshotId === 'string'
+      && typeof message.requestId === 'string' && message.requestId.length > 0
+      && typeof message.result === 'string' && message.result.length <= 4 * 1024 * 1024
+      && Array.isArray(message.resolvedBlockIds) && message.resolvedBlockIds.length <= 10000
+      && message.resolvedBlockIds.every(id => typeof id === 'string');
   }
   if (message.type === 'requestDiff' || message.type === 'openFullDiff') {
     return (

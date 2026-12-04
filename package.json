@@ -18,7 +18,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "Git GUI Plus reads local repositories and requires a trusted workspace."
+      "description": "Git GUI Plus 读取本地仓库，并在显式确认后写回和暂存合并结果，需要受信任的工作区。"
     }
   },
   "main": "./dist/extension.js",
@@ -77,7 +77,7 @@
         "gitGuiPlus.merge.autoApplyNonConflicting": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically apply non-conflicting changes when a merge session opens. Reserved for the merge editor milestone."
+          "description": "打开合并草稿时自动应用单侧无冲突和双方相同修改；关闭后所有变更均需显式处理。只影响草稿，不写回或暂存文件。"
         }
       }
     }

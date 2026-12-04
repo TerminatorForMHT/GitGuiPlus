@@ -23,6 +23,8 @@ button {
 }
 
 button:focus-visible,
+input:focus-visible,
+select:focus-visible,
 .monaco-editor:focus-visible {
   outline: 2px solid var(--vscode-focusBorder, #ac9aff);
   outline-offset: -2px;
@@ -381,6 +383,85 @@ button:focus-visible,
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+
+.merge-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 18px;
+  border-bottom: 1px solid var(--vscode-panel-border, #454545);
+}
+
+.merge-command {
+  cursor: pointer;
+  border: 1px solid var(--vscode-button-border, #454545);
+  border-radius: 4px;
+  background: var(--vscode-button-secondaryBackground, #30323d);
+  color: var(--vscode-button-secondaryForeground, #eeeeee);
+  padding: 4px 7px;
+  font-size: 11px;
+}
+
+.merge-command.primary {
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #ffffff);
+}
+
+button:disabled { opacity: .45; cursor: not-allowed; }
+.block-search, .merge-toolbar select {
+  color: var(--vscode-input-foreground, #eeeeee);
+  background: var(--vscode-input-background, #30323d);
+  border: 1px solid var(--vscode-input-border, #454545);
+  padding: 4px 6px;
+  font: inherit;
+}
+.block-search { width: 185px; max-width: 100%; }
+.block-counter { font-size: 11px; color: var(--vscode-descriptionForeground, #bbbbbb); }
+.block-list { display: grid; gap: 4px; margin: 8px 0; }
+.block-item {
+  text-align: left;
+  border: 1px solid var(--vscode-panel-border, #454545);
+  background: transparent;
+  padding: 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 11px;
+}
+.block-item.pending { border-left: 3px solid var(--vscode-editorWarning-foreground, #f2bf73); }
+.block-item.resolved { border-left: 3px solid var(--vscode-charts-green, #5bd6aa); }
+.block-item[aria-current="true"] { background: var(--vscode-list-activeSelectionBackground, #094771); color: var(--vscode-list-activeSelectionForeground, #ffffff); }
+.merge-conflict-line { background: var(--vscode-diffEditor-removedTextBackground, #f2bf7326); }
+.merge-source-0 { background: var(--vscode-diffEditor-insertedTextBackground, #73a9ff18); }
+.merge-source-1, .merge-source-2 { background: var(--vscode-diffEditor-insertedTextBackground, #5bd6aa18); }
+.merge-padding { background: var(--vscode-editorWidget-background, #252526); opacity: .6; }
+.write-warning { border-left-color: var(--vscode-editorWarning-foreground, #f2bf73); }
+
+.merge-dialog {
+  background: var(--vscode-editorWidget-background, #252526);
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground, #eeeeee));
+  border: 1px solid var(--vscode-widget-border, #454545);
+  border-radius: 6px;
+  box-shadow: 0 8px 32px var(--vscode-widget-shadow, #0008);
+  width: min(660px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 20px;
+}
+.merge-dialog::backdrop { background: #0008; }
+.merge-dialog h2 { font-size: 16px; margin: 0 0 12px; }
+.merge-dialog p { overflow-wrap: anywhere; }
+.merge-dialog > button { margin: 8px 8px 0 0; }
+.result-preview {
+  font: 12px/1.5 var(--vscode-editor-font-family, monospace);
+  background: var(--vscode-editor-background, #1e1e1e);
+  border: 1px solid var(--vscode-panel-border, #454545);
+  padding: 10px;
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre;
 }
 
 .status-bar {

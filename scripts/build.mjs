@@ -15,6 +15,13 @@ const shared = {
 const configs = [
   {
     ...shared,
+    entryPoints: ['src/domain/mergeWorker.ts'],
+    outfile: 'dist/merge-worker.js',
+    platform: 'node',
+    format: 'cjs',
+  },
+  {
+    ...shared,
     entryPoints: ['src/extension.ts'],
     outfile: 'dist/extension.js',
     external: ['vscode'],

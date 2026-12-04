@@ -114,8 +114,19 @@ function hasFinalNewline(content: string): boolean {
   return content.endsWith('\n') || content.endsWith('\r');
 }
 
+export interface MergeWriteOptions {
+  isDirty: () => boolean;
+  writeFile: (path: string, content: Uint8Array) => Promise<void>;
+}
+
+export interface MergeWriteResult {
+  status: 'applied' | 'written-not-staged';
+  message: string;
+}
+
 export class GitRepositoryService {
   private readonly git: GitCli;
+  private readonly writes = new Map<string, Promise<unknown>>();
 
   constructor(git?: GitCli) {
     this.git = git ?? new GitCli();
@@ -264,10 +275,12 @@ export class GitRepositoryService {
     let supported = activeConflict.supported;
     let reason = activeConflict.reason ?? (supported ? undefined : '该冲突类型暂不支持在线合并。');
 
-    const [operation, head, workingTree] = await Promise.all([
+    const [operation, head, workingTree, operationIdentity, indexIdentity] = await Promise.all([
       this.getOperation(repository),
       this.readOptionalLine(['rev-parse', '--verify', 'HEAD'], repository.rootPath),
       this.hashWorkingTreeFile(repository.rootPath, activePath),
+      this.operationIdentity(repository),
+      this.git.runBuffer(['ls-files', '--stage', '-z'], repository.rootPath),
     ]);
 
     let base: TextVersion | null = null;
@@ -314,9 +327,20 @@ export class GitRepositoryService {
       }
     }
 
+    // Git Stage 可能已规范化行尾；写回元数据以当前磁盘文件为准。
+    if (workingTree.metadata) {
+      ({ bom, eol, finalNewline } = workingTree.metadata);
+    } else if (workingTree.reason && supported) {
+      supported = false; reason = workingTree.reason;
+      const activeEntry = files.find(file => file.path === activePath);
+      if (activeEntry) { activeEntry.supported = false; activeEntry.reason = reason; }
+    }
+
     const snapshotId = stableDigest({
       repositoryId: repository.id,
       operation: operation.kind,
+      operationIdentity,
+      indexIdentity: createHash('sha256').update(indexIdentity).digest('hex'),
       head,
       activePath,
       stages: [activeConflict.stages[1], activeConflict.stages[2], activeConflict.stages[3]],
@@ -342,10 +366,122 @@ export class GitRepositoryService {
     };
   }
 
+  private async operationIdentity(repository: Repository): Promise<string> {
+    const names = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REBASE_HEAD', 'ORIG_HEAD',
+      'rebase-merge/head-name', 'rebase-merge/onto', 'rebase-merge/orig-head', 'rebase-merge/msgnum',
+      'rebase-apply/head-name', 'rebase-apply/onto', 'rebase-apply/orig-head', 'rebase-apply/next'];
+    const values = await Promise.all(names.map(async name => {
+      const output = stripLineEnding(await this.git.runText(['rev-parse', '--git-path', name], repository.rootPath));
+      try { return [name, (await fs.readFile(nodePath.resolve(repository.rootPath, output))).toString('hex')]; }
+      catch (error) {
+        if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return [name, null];
+        throw error;
+      }
+    }));
+    return stableDigest(values);
+  }
+
+  private async safeWritePath(repository: Repository, path: string): Promise<string> {
+    literalPathspec(path);
+    if (nodePath.isAbsolute(path) || path.split(/[\\/]/).some(p => p === '..' || p === '.git')) {
+      throw new Error('写入路径必须位于仓库普通文件中。');
+    }
+    const absolute = nodePath.resolve(repository.rootPath, path);
+    const relative = nodePath.relative(repository.rootPath, absolute);
+    if (!relative || relative.startsWith(`..${nodePath.sep}`) || relative === '..' || nodePath.isAbsolute(relative)) {
+      throw new Error('写入路径超出仓库范围。');
+    }
+    const parts = relative.split(nodePath.sep);
+    let current = repository.rootPath;
+    for (let i = 0; i < parts.length; i++) {
+      current = nodePath.join(current, parts[i]);
+      const stat = await fs.lstat(current);
+      if (stat.isSymbolicLink() || (i === parts.length - 1 ? !stat.isFile() || stat.nlink > 1 : !stat.isDirectory())) {
+        throw new Error('不允许写入符号链接、硬链接或非普通文件。');
+      }
+    }
+    return absolute;
+  }
+
+  async saveMergeResult(
+    repository: Repository, snapshot: MergeSnapshot, result: string, options: MergeWriteOptions,
+  ): Promise<MergeWriteResult> {
+    if (this.writes.has(repository.rootPath)) throw new Error('该仓库已有写操作，请稍后重试。');
+    const operation = this.performMergeWrite(repository, snapshot, result, options);
+    this.writes.set(repository.rootPath, operation);
+    try { return await operation; } finally { this.writes.delete(repository.rootPath); }
+  }
+
+  private async performMergeWrite(
+    repository: Repository, snapshot: MergeSnapshot, result: string, options: MergeWriteOptions,
+  ): Promise<MergeWriteResult> {
+    if (!snapshot.supported || !snapshot.left || !snapshot.right || snapshot.eol === 'mixed') {
+      throw new Error('该文件或混合行尾暂不支持安全写回。');
+    }
+    if (result.includes('\0') || result.includes('\r') || /^(?:<{7,}|>{7,}|\|{7,})(?:[ \t].*)?$|^={7,}$/m.test(result)) {
+      throw new Error('结果包含冲突标记、NUL 或未规范化行尾，请复核。');
+    }
+    if (Buffer.byteLength(result) > 4 * 1024 * 1024 || Buffer.from(result).toString('utf8') !== result) {
+      throw new Error('结果过大或无法无损编码为 UTF-8。');
+    }
+    const absolutePath = await this.safeWritePath(repository, snapshot.activeFile);
+    const attrs = await this.git.runBuffer(['check-attr', '-z', 'filter', 'working-tree-encoding', '--', snapshot.activeFile], repository.rootPath);
+    const fields = attrs.toString('utf8').split('\0');
+    for (let i = 2; i < fields.length; i += 3) {
+      if (!['unspecified', 'unset'].includes(fields[i])) throw new Error('该路径有自定义编码或过滤器，暂不支持插件写回。');
+    }
+    const conflicts = await this.getConflicts(repository);
+    const operationBefore = await this.operationIdentity(repository);
+    const indexBefore = await this.git.runBuffer(['ls-files', '--stage', '-z'], repository.rootPath);
+    const current = await this.createMergeSnapshot(repository, conflicts, snapshot.activeFile, snapshot.sessionId);
+    if (current.snapshotId !== snapshot.snapshotId) throw new Error('快照已过期：HEAD、索引、操作或磁盘已变化。请保留草稿并重新加载。');
+    if (options.isDirty()) throw new Error('当前文件有未保存的编辑器修改，请先保存或放弃后重新加载。');
+    const content = (snapshot.bom ? '\uFEFF' : '') + (snapshot.eol === 'CRLF' ? result.replace(/\n/g, '\r\n') : result);
+    const bytes = Buffer.from(content, 'utf8');
+    try {
+      await options.writeFile(absolutePath, bytes);
+    } catch {
+      return { status: 'written-not-staged', message: '写入失败或结果不完整，未继续暂存。请检查磁盘内容；当前草稿保留，不自动重写或回滚。' };
+    }
+    try {
+      const [operationAfter, indexAfter, headAfter] = await Promise.all([
+        this.operationIdentity(repository),
+        this.git.runBuffer(['ls-files', '--stage', '-z'], repository.rootPath),
+        this.readOptionalLine(['rev-parse', '--verify', 'HEAD'], repository.rootPath),
+      ]);
+      if (operationAfter !== operationBefore || !indexAfter.equals(indexBefore) || headAfter !== snapshot.head) {
+        throw new Error('写入后 Git 状态发生变化。');
+      }
+      if (options.isDirty() || !(await fs.readFile(absolutePath)).equals(bytes)) {
+        throw new Error('写回后检测到外部修改，未继续暂存。');
+      }
+      const expected = stripLineEnding(await this.git.runText(['hash-object', `--path=${snapshot.activeFile}`, '--', snapshot.activeFile], repository.rootPath));
+      await this.git.runText(['add', '--', literalPathspec(snapshot.activeFile)], repository.rootPath);
+      const [stages, finalIndex, operationFinal, headFinal] = await Promise.all([
+        this.git.runBuffer(['ls-files', '--stage', '-z', '--', literalPathspec(snapshot.activeFile)], repository.rootPath),
+        this.git.runBuffer(['ls-files', '--stage', '-z'], repository.rootPath),
+        this.operationIdentity(repository),
+        this.readOptionalLine(['rev-parse', '--verify', 'HEAD'], repository.rootPath),
+      ]);
+      const otherEntries = (index: Buffer) => index.toString('utf8').split('\0')
+        .filter(entry => entry && entry.slice(entry.indexOf('\t') + 1) !== snapshot.activeFile).join('\0');
+      if (options.isDirty() || !(await fs.readFile(absolutePath)).equals(bytes)
+        || headFinal !== snapshot.head || operationFinal !== operationBefore
+        || otherEntries(finalIndex) !== otherEntries(indexBefore)
+        || !stages.toString('utf8').startsWith(`${snapshot.left.mode} ${expected} 0\t`)
+        || (await this.getConflicts(repository)).some(f => f.path === snapshot.activeFile)) {
+        throw new Error('写回后状态发生变化，请检查工作区和暂存区。');
+      }
+      return { status: 'applied', message: '当前文件已写入并暂存；未提交，也未继续 Git 操作。' };
+    } catch {
+      return { status: 'written-not-staged', message: '文件已写入，但暂存未完成或状态校验失败。请到 SCM 检查磁盘与索引；不会自动重写或回滚。' };
+    }
+  }
+
   private async hashWorkingTreeFile(
     rootPath: string,
     filePath: string,
-  ): Promise<{ status: 'present' | 'missing'; hash: string }> {
+  ): Promise<{ status: 'present' | 'missing'; hash: string; metadata?: Pick<MergeSnapshot, 'eol' | 'bom' | 'finalNewline'>; reason?: string }> {
     literalPathspec(filePath);
     if (nodePath.isAbsolute(filePath)) {
       throw new Error('工作区文件路径必须是仓库相对路径。');
@@ -358,7 +494,16 @@ export class GitRepositoryService {
 
     try {
       const data = await fs.readFile(absolutePath);
-      return { status: 'present', hash: createHash('sha256').update(data).digest('hex') };
+      const hash = createHash('sha256').update(data).digest('hex');
+      try {
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(data);
+        if (data.includes(0)) throw new Error('二进制内容');
+        return { status: 'present', hash, metadata: { eol: detectEol(content),
+          bom: data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf,
+          finalNewline: hasFinalNewline(content) } };
+      } catch {
+        return { status: 'present', hash, reason: '磁盘文件不是可无损读取的 UTF-8 文本，请使用原生工具处理。' };
+      }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') {
