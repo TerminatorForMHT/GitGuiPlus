@@ -11,10 +11,10 @@ import {
   type WebviewToHostMessage,
 } from '../contracts';
 import type { GitRepositoryService } from '../git/repository';
-import { renderWebviewHtml } from './webviewHtml';
+import { GuiPanel } from './guiPanel';
+import { repositoryUri, resourceUri, relativeResource } from '../workspace';
 
 export class MergePanel implements vscode.Disposable {
-  private static readonly active = new Map<string, MergePanel>();
   private static readonly drafts = new Map<string, { snapshotId: string; checkpoint: DraftCheckpoint; model: MergeModel; warning?: string }>();
 
   private readonly panel: vscode.WebviewPanel;
@@ -24,6 +24,9 @@ export class MergePanel implements vscode.Disposable {
   private disposed = false;
   private saving = false;
   private saved = false;
+  private stale = false;
+  private selecting = false;
+  private started = false;
   private worker: Worker | undefined;
 
   static async createOrShow(
@@ -32,14 +35,12 @@ export class MergePanel implements vscode.Disposable {
     repository: Repository,
     activePath: string,
   ): Promise<void> {
-    const existing = this.active.get(repository.id);
-    if (existing) {
-      existing.panel.reveal(vscode.ViewColumn.Active);
-      await existing.selectFile(activePath);
-      return;
-    }
-    const instance = new MergePanel(context, git, repository, activePath);
-    this.active.set(repository.id, instance);
+    await GuiPanel.show(context).openMerge(repository, activePath, git);
+  }
+
+  static embedded(context: vscode.ExtensionContext,git: GitRepositoryService,repository: Repository,
+    activePath: string,panel: vscode.WebviewPanel): MergePanel {
+    return new MergePanel(context,git,repository,activePath,panel);
   }
 
   private constructor(
@@ -47,27 +48,23 @@ export class MergePanel implements vscode.Disposable {
     private readonly git: GitRepositoryService,
     private readonly repository: Repository,
     private activePath: string,
+    panel: vscode.WebviewPanel,
   ) {
-    this.panel = vscode.window.createWebviewPanel(
-      'gitGuiPlus.merge',
-      `合并：${activePath}`,
-      vscode.ViewColumn.Active,
-      {
-        enableScripts: true,
-        retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media')],
-      },
-    );
-    const webview = this.panel.webview;
-    webview.html = renderWebviewHtml(webview, 'Git GUI Plus 合并', {
-      script: webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'merge.js')),
-      style: webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'merge.css')),
-      editorWorkerUrl: webview.asWebviewUri(
-        vscode.Uri.joinPath(context.extensionUri, 'media', 'workers', 'editor-worker.js'),
-      ).toString(),
-    });
-    webview.onDidReceiveMessage((message: unknown) => this.receive(message), undefined, context.subscriptions);
-    this.panel.onDidDispose(() => this.dispose(), undefined, context.subscriptions);
+    this.panel = panel;
+  }
+
+  get isSaving(): boolean { return this.saving; }
+  get hasDraft(): boolean { return !this.saved && MergePanel.drafts.has(this.draftKey()); }
+  discardDraft(): void { MergePanel.drafts.delete(this.draftKey()); }
+
+  async refreshExternalState(): Promise<void> {
+    if (!this.snapshot || !this.started || this.disposed || this.saving || this.saved || this.selecting) return;
+    try { await this.selectFile(this.activePath); }
+    catch (error) {
+      if (this.disposed) return;
+      await this.preserveStaleDraft();
+      this.postError(error);
+    }
   }
 
   dispose(): void {
@@ -77,30 +74,42 @@ export class MergePanel implements vscode.Disposable {
     this.disposed = true;
     this.loadEpoch++;
     void this.worker?.terminate();
-    MergePanel.active.delete(this.repository.id);
   }
 
   private async selectFile(path: string): Promise<void> {
-    if (this.saving) throw new Error('保存期间不能切换文件。');
+    if (this.saving || this.selecting || this.disposed) throw new Error('正在保存、切换或会话已关闭，不能切换文件。');
+    this.selecting = true;
+    const session = this.sessionId;
+    try {
+    if (path !== this.activePath && this.hasDraft) {
+      const result = await vscode.window.showWarningMessage('切换冲突文件？当前合并草稿尚未保存。',{modal:true},'保留草稿','放弃草稿');
+      if (this.disposed || this.saving || session !== this.sessionId) throw new Error('合并会话已变化。');
+      if (result === '放弃草稿') this.discardDraft();
+      else if (result !== '保留草稿') throw new Error('已取消切换，草稿保留。');
+    }
     const conflicts = await this.git.getConflicts(this.repository);
+    if (this.disposed || this.saving || session !== this.sessionId) throw new Error('合并会话已变化。');
     if (!conflicts.some(conflict => conflict.path === path)) {
       throw new Error('该文件已不在当前冲突队列中，请刷新仓库树。');
     }
+    const previousSnapshot = this.snapshot;
     this.sessionId = randomUUID();
     this.saved = false;
     this.snapshot = undefined;
     this.activePath = path;
     this.panel.title = `合并：${path}`;
-    await this.load(conflicts);
+    await this.load(conflicts,previousSnapshot);
+    } finally { this.selecting = false; }
   }
 
-  private async receive(value: unknown): Promise<void> {
-    if (!isWebviewToHostMessage(value)) {
+  async receive(value: unknown): Promise<void> {
+    if (this.disposed || !isWebviewToHostMessage(value)) {
       return;
     }
     try {
       if (value.type === 'ready' && value.kind === 'merge') {
-        if (this.saving) return;
+        if (this.saving || this.started) return;
+        this.started = true;
         await this.load(await this.git.getConflicts(this.repository));
       } else if (value.type === 'selectConflictFile') {
         this.assertSession(value);
@@ -109,15 +118,14 @@ export class MergePanel implements vscode.Disposable {
         this.assertSession(value); await vscode.env.clipboard.writeText(value.result);
       } else if (value.type === 'showMergeScm') {
         this.assertSession(value);
-        await vscode.commands.executeCommand('workbench.view.scm');
-        await vscode.window.showInformationMessage('中止会影响整个 Git 操作。当前版本不自动执行中止；请在 SCM/终端检查并保全本地修改后处理。');
+        await vscode.window.showInformationMessage('请使用工作台顶部的“继续 / 中止 Git 操作”。中止作用于整个仓库，请先保全草稿和本地修改。');
       } else if (value.type === 'discardMergeDraft') {
         this.assertSession(value);
         if (this.saving || value.snapshotId !== this.snapshot?.snapshotId) throw new Error('快照已更新或正在保存，不能放弃草稿。');
         MergePanel.drafts.delete(this.draftKey());
       } else if (value.type === 'retainMergeDraft') {
         this.assertSession(value);
-        if (!this.saved && !this.saving && value.snapshotId === this.snapshot?.snapshotId && this.snapshot.mergeModel
+        if (!this.saved && !this.saving && !this.stale && value.snapshotId === this.snapshot?.snapshotId && this.snapshot.mergeModel
           && isDraftCheckpoint(value.checkpoint, this.snapshot.mergeModel) && JSON.stringify(value.checkpoint).length <= 8 * 1024 * 1024) {
           MergePanel.drafts.set(this.draftKey(), { snapshotId: value.snapshotId, checkpoint: value.checkpoint, model: this.snapshot.mergeModel });
           this.trimDrafts();
@@ -130,7 +138,7 @@ export class MergePanel implements vscode.Disposable {
     }
   }
 
-  private async load(conflicts: ConflictFile[]): Promise<void> {
+  private async load(conflicts: ConflictFile[], previousSnapshot?: MergeSnapshot): Promise<void> {
     const active = conflicts.find(conflict => conflict.path === this.activePath);
     if (!active) {
       throw new Error('该文件已不在当前冲突队列中，请刷新仓库树。');
@@ -151,10 +159,11 @@ export class MergePanel implements vscode.Disposable {
         snapshot.mergeModel = await this.computeModel(snapshot);
       }
       if (this.disposed || epoch !== this.loadEpoch || sessionId !== this.sessionId) return;
-      snapshot.autoApply = vscode.workspace.getConfiguration('gitGuiPlus', vscode.Uri.file(this.repository.rootPath))
+      snapshot.autoApply = vscode.workspace.getConfiguration('gitGuiPlus', repositoryUri(this.repository))
         .get<boolean>('merge.autoApplyNonConflicting', true);
       this.snapshot = snapshot;
       const retained = MergePanel.drafts.get(this.draftKey());
+      this.stale = !!retained && (retained.snapshotId !== snapshot.snapshotId || !!retained.warning);
       await this.panel.webview.postMessage({ type: 'mergeSnapshot', payload: snapshot });
       if (retained?.snapshotId === snapshot.snapshotId && !retained.warning) {
         await this.panel.webview.postMessage({ type: 'mergeDraftRestored', sessionId, checkpoint: retained.checkpoint });
@@ -163,9 +172,24 @@ export class MergePanel implements vscode.Disposable {
           result: new MergeDraft(retained.model, true, retained.checkpoint).content, warning: retained.warning });
       }
     } catch (error) {
-      if (!this.disposed && epoch === this.loadEpoch) {
+      if (!this.disposed && epoch === this.loadEpoch && sessionId === this.sessionId) {
+        if (previousSnapshot?.activeFile === this.activePath) {
+          this.snapshot = {...previousSnapshot,sessionId};
+          await this.panel.webview.postMessage({type:'mergeSnapshot',payload:this.snapshot});
+        }
+        await this.preserveStaleDraft();
         this.postError(error);
       }
+    }
+  }
+
+  private async preserveStaleDraft(): Promise<void> {
+    this.stale = true;
+    const retained = MergePanel.drafts.get(this.draftKey());
+    if (retained) {
+      retained.warning ??= '仓库状态无法重新验证，原合并草稿仅供只读恢复。';
+      await this.panel.webview.postMessage({type:'mergeDraftStale',sessionId:this.sessionId,
+        result:new MergeDraft(retained.model,true,retained.checkpoint).content,warning:retained.warning});
     }
   }
 
@@ -200,7 +224,8 @@ export class MergePanel implements vscode.Disposable {
   private async save(message: Extract<WebviewToHostMessage, { type: 'applyMergeResult' }>): Promise<void> {
     this.assertSession(message);
     const snapshot = this.snapshot!;
-    if (this.saving || this.saved) throw new Error('该文件正在保存或已写入，请查看当前状态。');
+    if (this.saving || this.saved || this.selecting) throw new Error('该文件正在保存、切换或已写入，请查看当前状态。');
+    if (this.stale) throw new Error('合并草稿已过期，仅供只读恢复；请放弃旧草稿并重新加载。');
     if (!vscode.workspace.isTrusted) throw new Error('工作区不再受信任，已阻止写入。');
     if (message.snapshotId !== snapshot.snapshotId || !snapshot.mergeModel) throw new Error('合并快照已更新，请重新加载。');
     const ids = new Set(message.resolvedBlockIds);
@@ -217,10 +242,9 @@ export class MergePanel implements vscode.Disposable {
         return;
       }
       if (this.disposed || !vscode.workspace.isTrusted) throw new Error('面板已关闭或信任已撤销，已取消保存。');
-      const uri = vscode.Uri.file(path.resolve(this.repository.rootPath, snapshot.activeFile));
       const result = await this.git.saveMergeResult(this.repository, snapshot, message.result, {
-        isDirty: () => !vscode.workspace.isTrusted || this.disposed || vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.toString() === uri.toString()),
-        writeFile: (absolutePath, data) => Promise.resolve(vscode.workspace.fs.writeFile(vscode.Uri.file(absolutePath), data)),
+        isDirty: () => !vscode.workspace.isTrusted || this.disposed || vscode.workspace.textDocuments.some(document => document.isDirty && relativeResource(this.repository,document.uri) === snapshot.activeFile),
+        writeFile: (absolutePath, data) => Promise.resolve(vscode.workspace.fs.writeFile(resourceUri(this.repository,path.relative(this.repository.rootPath,absolutePath)), data)),
       });
       this.saved = true;
       if (result.status === 'applied') MergePanel.drafts.delete(this.draftKey());

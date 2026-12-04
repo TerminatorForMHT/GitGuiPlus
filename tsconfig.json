@@ -5,7 +5,8 @@
     "moduleResolution": "Node",
     "lib": [
       "ES2023",
-      "DOM"
+      "DOM",
+      "DOM.Iterable"
     ],
     "types": [
       "node",
@@ -25,7 +26,8 @@
   },
   "include": [
     "src/**/*.ts",
-    "tests/**/*.ts"
+    "tests/**/*.ts",
+    "extension-tests/**/*.ts"
   ],
   "exclude": [
     "node_modules",

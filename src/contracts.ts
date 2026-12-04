@@ -1,4 +1,5 @@
 import type { MergeModel } from './domain/merge';
+export * from './guiContracts';
 
 export type StageNumber = 1 | 2 | 3;
 
@@ -12,6 +13,7 @@ export interface Repository {
   id: string;
   name: string;
   rootPath: string;
+  rootUri?: string;
   headRef: string | null;
   headCommit: string | null;
   conflictCount: number;
@@ -119,6 +121,7 @@ export type HostToWebviewMessage =
   | { type: 'mergeSnapshot'; payload: MergeSnapshot }
   | { type: 'compareSnapshot'; payload: CompareSnapshot }
   | { type: 'diffResult'; requestId: string; payload: DiffResult }
+  | { type: 'fullDiffResult'; requestId: string; sessionId: string; snapshotId: string; path: string; oldPath?: string; before: string; after: string; title: string }
   | { type: 'mergeSaved'; sessionId: string; requestId: string; status: 'applied' | 'written-not-staged'; message: string }
   | { type: 'mergeDraftRestored'; sessionId: string; checkpoint: unknown }
   | { type: 'mergeDraftStale'; sessionId: string; result: string; warning?: string }

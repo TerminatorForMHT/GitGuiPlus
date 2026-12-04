@@ -8,17 +8,17 @@ import {
   type Repository,
 } from '../contracts';
 import type { GitRepositoryService } from '../git/repository';
-import type { SnapshotDocuments } from './snapshotDocuments';
-import { renderWebviewHtml } from './webviewHtml';
+import { decodeText, type SnapshotDocuments } from './snapshotDocuments';
+import { GuiPanel } from './guiPanel';
 
 export class ComparePanel implements vscode.Disposable {
-  private static readonly active = new Map<string, ComparePanel>();
-
   private readonly panel: vscode.WebviewPanel;
   private readonly sessionId = randomUUID();
   private snapshot: CompareSnapshot | undefined;
   private loadEpoch = 0;
   private disposed = false;
+  private started = false;
+  private readonly requests = new Set<string>();
 
   static createOrShow(
     context: vscode.ExtensionContext,
@@ -26,41 +26,24 @@ export class ComparePanel implements vscode.Disposable {
     documents: SnapshotDocuments,
     repository: Repository,
     target: Branch,
-  ): void {
-    const key = `${repository.id}:${target.ref}`;
-    const existing = this.active.get(key);
-    if (existing) {
-      existing.panel.reveal(vscode.ViewColumn.Active);
-      return;
-    }
-    const instance = new ComparePanel(context, git, documents, repository, target);
-    this.active.set(key, instance);
+  ): Promise<void> {
+    return GuiPanel.show(context, documents).openCompare(repository, target, git);
+  }
+
+  static embedded(context: vscode.ExtensionContext,git: GitRepositoryService,documents: SnapshotDocuments,
+    repository: Repository,target: Branch,panel: vscode.WebviewPanel): ComparePanel {
+    return new ComparePanel(context,git,documents,repository,target,panel);
   }
 
   private constructor(
-    context: vscode.ExtensionContext,
+    _context: vscode.ExtensionContext,
     private readonly git: GitRepositoryService,
-    private readonly documents: SnapshotDocuments,
+    _documents: SnapshotDocuments,
     private readonly repository: Repository,
     private readonly target: Branch,
+    panel: vscode.WebviewPanel,
   ) {
-    this.panel = vscode.window.createWebviewPanel(
-      'gitGuiPlus.compare',
-      `对比：${target.name}`,
-      vscode.ViewColumn.Active,
-      {
-        enableScripts: true,
-        retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media')],
-      },
-    );
-    const webview = this.panel.webview;
-    webview.html = renderWebviewHtml(webview, 'Git GUI Plus 分支对比', {
-      script: webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'compare.js')),
-      style: webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'compare.css')),
-    });
-    webview.onDidReceiveMessage((message: unknown) => this.receive(message), undefined, context.subscriptions);
-    this.panel.onDidDispose(() => this.dispose(), undefined, context.subscriptions);
+    this.panel = panel;
   }
 
   dispose(): void {
@@ -69,19 +52,16 @@ export class ComparePanel implements vscode.Disposable {
     }
     this.disposed = true;
     this.loadEpoch++;
-    for (const [key, value] of ComparePanel.active) {
-      if (value === this) {
-        ComparePanel.active.delete(key);
-      }
-    }
   }
 
-  private async receive(value: unknown): Promise<void> {
-    if (!isWebviewToHostMessage(value)) {
+  async receive(value: unknown): Promise<void> {
+    if (this.disposed || !isWebviewToHostMessage(value)) {
       return;
     }
     try {
       if (value.type === 'ready' && value.kind === 'compare') {
+        if (this.started) return;
+        this.started = true;
         await this.load();
         return;
       }
@@ -89,6 +69,9 @@ export class ComparePanel implements vscode.Disposable {
         return;
       }
       const file = this.validateRequest(value);
+      if (this.requests.has(value.requestId)) return;
+      if (this.requests.size >= 10000) throw new Error('比较请求超过预算，请重新打开比较。');
+      this.requests.add(value.requestId);
       if (value.type === 'requestDiff') {
         const snapshot = this.snapshot;
         if (!snapshot) {
@@ -111,6 +94,7 @@ export class ComparePanel implements vscode.Disposable {
         await this.openFullDiff(file, value.requestId);
       }
     } catch (error) {
+      if (this.disposed) return;
       const requestId = 'requestId' in value ? value.requestId : undefined;
       await this.panel.webview.postMessage({
         type: 'operationError',
@@ -183,15 +167,9 @@ export class ComparePanel implements vscode.Disposable {
       return;
     }
     try {
-      const left = this.documents.put(oldPath, before);
-      const right = this.documents.put(file.path, after);
-      await vscode.commands.executeCommand(
-        'vscode.diff',
-        left,
-        right,
-        `${file.path} · ${snapshot.current.objectId.slice(0, 8)} ↔ ${snapshot.target.objectId.slice(0, 8)}`,
-        { preview: true },
-      );
+      await this.panel.webview.postMessage({type:'fullDiffResult',requestId,sessionId:snapshot.sessionId,snapshotId:snapshot.snapshotId,
+        path:file.path,oldPath:file.oldPath,before:decodeText(before),after:decodeText(after),
+        title:`${file.path} · ${snapshot.current.objectId.slice(0,8)} → ${snapshot.target.objectId.slice(0,8)}`});
     } catch (error) {
       await this.panel.webview.postMessage({
         type: 'operationError',

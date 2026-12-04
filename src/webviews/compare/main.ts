@@ -5,9 +5,10 @@ import type {
   CompareSnapshot,
   DiffResult,
   HostToWebviewMessage,
+  WebviewToHostMessage,
 } from '../../contracts';
 import { element } from '../shared/dom';
-import { postToHost } from '../shared/host';
+import { mountReadonlyDiff } from '../shared/diff';
 import { directoryName, fileName } from '../shared/paths';
 
 type CompareTab = 'commits' | 'files';
@@ -21,11 +22,10 @@ const statusLabels: Record<CompareFile['status'], string> = {
   U: '未合并',
 };
 
-const app = document.getElementById('app');
-if (!app) {
-  throw new Error('缺少 Webview 挂载节点。');
-}
-app.className = 'compare-app';
+export function mountCompare(app:HTMLElement,postToHost:(message:WebviewToHostMessage)=>void) {
+app.classList.add('compare-app');
+let disposeFullDiff: (()=>void) | undefined;
+let fullRequest: string | undefined;
 
 const topbar = element('header', 'topbar');
 topbar.append(
@@ -446,9 +446,10 @@ function renderPatch(patch: string): DocumentFragment {
 }
 
 function renderDiff(): void {
+  disposeFullDiff?.(); disposeFullDiff = undefined;
   diffBody.replaceChildren();
   diffBody.setAttribute('aria-busy', String(pendingPreviewRequestId !== undefined));
-  fullDiffButton.disabled = !snapshot || !selectedFile;
+  fullDiffButton.disabled = !snapshot || !selectedFile || !!pendingPreviewRequestId || !!fullRequest;
   diffStatus.hidden = !selectedFile;
 
   if (!selectedFile) {
@@ -518,6 +519,7 @@ function selectPreviewFile(file: CompareFile): void {
   }
   const requestId = createRequestId();
   selectedFile = file;
+  fullRequest = undefined;
   previewResult = undefined;
   previewError = undefined;
   pendingPreviewRequestId = requestId;
@@ -550,11 +552,14 @@ fileTree.addEventListener('click', event => {
 });
 
 fullDiffButton.addEventListener('click', () => {
-  if (!snapshot || !selectedFile) {
+  if (!snapshot || !selectedFile || pendingPreviewRequestId || fullRequest) {
     return;
   }
   const file = selectedFile;
   const requestId = createRequestId();
+  fullRequest = requestId;
+  fullDiffButton.disabled = true;
+  diffBody.setAttribute('aria-busy','true');
   clearError();
   postToHost({
     type: 'openFullDiff',
@@ -564,12 +569,13 @@ fullDiffButton.addEventListener('click', () => {
     oldPath: file.oldPath,
     requestId,
   });
-  setStatus(`已请求在 VS Code 中打开完整 Diff：${fileDisplayPath(file)}`);
+  setStatus(`正在加载内部完整差异：${fileDisplayPath(file)}`);
 });
 
 function renderSnapshot(nextSnapshot: CompareSnapshot): void {
   snapshot = nextSnapshot;
   selectedFile = undefined;
+  fullRequest = undefined;
   pendingPreviewRequestId = undefined;
   previewResult = undefined;
   previewError = undefined;
@@ -591,8 +597,19 @@ function renderSnapshot(nextSnapshot: CompareSnapshot): void {
   setStatus(`已加载只读比较快照：${nextSnapshot.current.label} → ${nextSnapshot.target.label}`);
 }
 
-window.addEventListener('message', (event: MessageEvent<unknown>) => {
-  const message = event.data as HostToWebviewMessage | null;
+function receive(data:unknown): void {
+  const raw = data as Record<string,unknown> | null;
+  if (raw?.type === 'fullDiffResult') {
+    if (!fullRequest || raw.requestId !== fullRequest || raw.sessionId !== snapshot?.sessionId
+      || raw.snapshotId !== snapshot?.snapshotId || raw.path !== selectedFile?.path || raw.oldPath !== selectedFile?.oldPath
+      || typeof raw.before !== 'string' || typeof raw.after !== 'string') return;
+    fullRequest = undefined; disposeFullDiff?.(); diffBody.replaceChildren();
+    const container = element('div','full-diff-editor'); diffBody.append(container);
+    disposeFullDiff = mountReadonlyDiff(container,raw.before,raw.after);
+    fullDiffButton.disabled = false;diffBody.setAttribute('aria-busy','false');
+    setStatus(`已加载内部完整差异：${fileDisplayPath(selectedFile!)}`);return;
+  }
+  const message = data as HostToWebviewMessage | null;
   if (!message || typeof message !== 'object') {
     return;
   }
@@ -612,6 +629,10 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
     return;
   }
   if (message.type === 'operationError') {
+    if (message.requestId && message.requestId !== pendingPreviewRequestId && message.requestId !== fullRequest) return;
+    if (fullRequest && (!message.requestId || message.requestId === fullRequest)) {
+      fullRequest = undefined;fullDiffButton.disabled = false;diffBody.setAttribute('aria-busy','false');
+    }
     if (pendingPreviewRequestId
       && (!message.requestId || message.requestId === pendingPreviewRequestId)) {
       pendingPreviewRequestId = undefined;
@@ -621,10 +642,12 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
     }
     showOperationError(message.message);
   }
-});
+}
 
-activateTab('commits');
+activateTab('files');
 renderCommits();
 renderFileTree();
 renderDiff();
 postToHost({ type: 'ready', kind: 'compare' });
+return {receive,dispose:()=>{disposeFullDiff?.();app.replaceChildren();app.classList.remove('compare-app');}};
+}

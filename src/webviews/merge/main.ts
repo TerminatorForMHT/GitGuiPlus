@@ -1,10 +1,9 @@
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import 'monaco-editor/min/vs/editor/editor.main.css';
 import './merge.css';
-import type { HostToWebviewMessage, MergeSnapshot } from '../../contracts';
+import type { HostToWebviewMessage, MergeSnapshot, WebviewToHostMessage } from '../../contracts';
 import { MergeDraft, isDraftCheckpoint, type MergeChoice, type ChangeBlock } from '../../domain/merge';
 import { element } from '../shared/dom';
-import { postToHost } from '../shared/host';
 import { fileName } from '../shared/paths';
 
 declare global {
@@ -19,11 +18,8 @@ globalThis.MonacoEnvironment = {
   getWorker: () => new Worker(window.gitGuiPlus.editorWorkerUrl),
 };
 
-const app = document.getElementById('app');
-if (!app) {
-  throw new Error('缺少 Webview 挂载节点。');
-}
-app.className = 'merge-app';
+export function mountMerge(app:HTMLElement,postToHost:(message:WebviewToHostMessage)=>void) {
+app.classList.add('merge-app');
 
 const topbar = element('header', 'topbar');
 const brand = element('strong', 'brand', 'Git GUI Plus');
@@ -545,7 +541,7 @@ function updateDraft(syncText = true, persist = true): void {
   if (persist) retainDraft();
   if (draft.manual) setStatus(draft.needsReview ? '整份手动模式：请复核后确认结果，块按钮暂时禁用。可撤销恢复块决策。' : '手动结果已确认；继续编辑会重新要求复核。');
 }
-document.addEventListener('keydown', event => {
+app.addEventListener('keydown', event => {
   if (event.isComposing || !draft || selecting || locked || saveRequest || confirmationDialog.open) return;
   const modifier = event.ctrlKey || event.metaKey;
   if (modifier && !event.altKey && !(event.target instanceof HTMLInputElement) && (event.code === 'KeyZ' || event.code === 'KeyY')) {
@@ -661,8 +657,8 @@ function renderSnapshot(incoming: MergeSnapshot): void {
   setStatus(`已加载合并草稿：${snapshot.activeFile}；未写入磁盘。`);
 }
 
-window.addEventListener('message', (event: MessageEvent<unknown>) => {
-  const message = event.data as HostToWebviewMessage | null;
+function receive(data:unknown): void {
+  const message = data as HostToWebviewMessage | null;
   if (!message || typeof message !== 'object') {
     return;
   }
@@ -700,8 +696,9 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
     errorBanner.hidden = false;
     setStatus(`操作失败：${message.message}`);
   }
-});
+}
 
-window.addEventListener('beforeunload', () => { cancelConfirmation?.(); retainDraft(); disposeEditors(); });
 updateControls();
 postToHost({ type: 'ready', kind: 'merge' });
+return {receive,retain:retainDraft,dispose:()=>{cancelConfirmation?.();retainDraft();disposeEditors();app.replaceChildren();app.classList.remove('merge-app');}};
+}

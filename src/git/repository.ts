@@ -16,6 +16,7 @@ import type {
   TextVersion,
 } from '../contracts';
 import { GitCli, GitCliError } from './cli';
+import { gitCoordinator } from './coordinator';
 import {
   parseBranches,
   parseCommitLog,
@@ -125,8 +126,7 @@ export interface MergeWriteResult {
 }
 
 export class GitRepositoryService {
-  private readonly git: GitCli;
-  private readonly writes = new Map<string, Promise<unknown>>();
+  readonly git: GitCli;
 
   constructor(git?: GitCli) {
     this.git = git ?? new GitCli();
@@ -142,9 +142,7 @@ export class GitRepositoryService {
         }
         return nodePath.isAbsolute(root) ? nodePath.normalize(root) : nodePath.resolve(folder, root);
       } catch (error) {
-        if (isExpectedGitFailure(error)) {
-          return null;
-        }
+        if (error instanceof GitCliError && error.exitCode !== null && error.message.includes('目标目录不是 Git 仓库。')) return null;
         throw error;
       }
     }));
@@ -406,10 +404,8 @@ export class GitRepositoryService {
   async saveMergeResult(
     repository: Repository, snapshot: MergeSnapshot, result: string, options: MergeWriteOptions,
   ): Promise<MergeWriteResult> {
-    if (this.writes.has(repository.rootPath)) throw new Error('该仓库已有写操作，请稍后重试。');
-    const operation = this.performMergeWrite(repository, snapshot, result, options);
-    this.writes.set(repository.rootPath, operation);
-    try { return await operation; } finally { this.writes.delete(repository.rootPath); }
+    return gitCoordinator.run(repository.rootPath,
+      () => this.performMergeWrite(repository, snapshot, result, options), this.git);
   }
 
   private async performMergeWrite(

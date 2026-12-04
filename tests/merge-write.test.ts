@@ -186,9 +186,12 @@ test('写回期间操作改变，停止暂存；同一仓库并发写请求被�
   assert.equal(result.status, 'written-not-staged');
   assert.equal((await f.service.getConflicts(f.repository)).some(c => c.path === filename), true);
   const concurrent = await fixture(t);
-  let release!: () => void;
+  let release!: () => void, entered!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
-  const first = concurrent.service.saveMergeResult(concurrent.repository, concurrent.snapshot, 'ok\n', { isDirty: () => false, writeFile: async (absolute, bytes) => { await wait; await concurrent.writer(absolute, bytes); } });
-  await assert.rejects(concurrent.service.saveMergeResult(concurrent.repository, concurrent.snapshot, 'other\n', { isDirty: () => false, writeFile: concurrent.writer }), /已有写操作/);
-  release(); assert.equal((await first).status, 'applied');
+  const writing = new Promise<void>(resolve => { entered = resolve; });
+  const first = concurrent.service.saveMergeResult(concurrent.repository, concurrent.snapshot, 'ok\n', { isDirty: () => false, writeFile: async (absolute, bytes) => { entered(); await wait; await concurrent.writer(absolute, bytes); } });
+  await writing;
+  try {await assert.rejects(concurrent.service.saveMergeResult(concurrent.repository, concurrent.snapshot, 'other\n', { isDirty: () => false, writeFile: concurrent.writer }), /已有写操作/);}
+  finally {release();}
+  assert.equal((await first).status, 'applied');
 });

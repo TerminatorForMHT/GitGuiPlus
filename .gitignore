@@ -1,6 +1,34 @@
+# 依赖与可重新生成的构建输出
 node_modules/
 dist/
 media/
 out/
 *.vsix
+*.tsbuildinfo
+/coverage/
+
+# 项目私有工具链、隔离测试环境和交付产物
+.tools/
+.vscode-test/
+artifacts/
+.demo/
+
+# 个人 IDE 配置；共享 launch.json 和 tasks.json 继续跟踪
+/.vscode/settings.json
+/.vscode/extensions.json
+
+# 本机凭据配置；示例配置允许提交
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# 日志、崩溃转储与系统缓存
+*.log
+/core
+/core.[0-9]*
+*.core
+*.dmp
+.eslintcache
 .DS_Store
+Thumbs.db

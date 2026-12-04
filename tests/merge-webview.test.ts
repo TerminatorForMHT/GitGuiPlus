@@ -67,29 +67,30 @@ class Editor {
 
 async function createHarness() {
   const bundled = await build({ entryPoints: ['src/webviews/merge/main.ts'], bundle: true, write: false,
-    format: 'iife', platform: 'browser', loader: { '.css': 'empty' }, plugins: [{ name: 'monaco-test-double', setup(builder) {
+    format: 'cjs', platform: 'browser', loader: { '.css': 'empty' }, plugins: [{ name: 'monaco-test-double', setup(builder) {
       builder.onResolve({ filter: /^monaco-editor\// }, args => args.path.endsWith('.css') ? { path: args.path, namespace: 'empty-css' } : { path: args.path, namespace: 'test-monaco' });
       builder.onLoad({ filter: /.*/, namespace: 'empty-css' }, () => ({ contents: '', loader: 'js' }));
       builder.onLoad({ filter: /.*/, namespace: 'test-monaco' }, () => ({ contents: 'module.exports = globalThis.testMonaco;', loader: 'js' }));
     } }] });
   const app = new NodeElement('div'), body = new NodeElement('body');
-  const windowListeners = new Map<string, (event: any) => void>();
   const messages: any[] = [], editors: Editor[] = [];
   const documentListeners = new Map<string, (event: any) => void>();
   const document = { body, activeElement: null as NodeElement | null, getElementById: () => app,
     addEventListener: (type: string, callback: any) => documentListeners.set(type, callback),
     createElement: (tag: string) => tag === 'input' ? new InputElement(tag) : tag === 'select' ? new SelectElement(tag) : new NodeElement(tag) };
+  const module = { exports: {} as any };
   runInNewContext(bundled.outputFiles[0].text, {
-    structuredClone, console, Date, document,
-    window: { gitGuiPlus: { editorWorkerUrl: 'worker.js' }, addEventListener: (type: string, callback: any) => windowListeners.set(type, callback) },
+    module, exports: module.exports, structuredClone, console, Date, document,
+    window: { gitGuiPlus: { editorWorkerUrl: 'worker.js' } },
     HTMLInputElement: InputElement, HTMLSelectElement: SelectElement,
     acquireVsCodeApi: () => ({ postMessage: (message: unknown) => messages.push(message) }),
     testMonaco: { languages: { getLanguages: () => [] }, Range: class {},
       editor: { EndOfLineSequence: { LF: 0 }, setTheme() {}, createModel: (text: string) => new Model(text),
         create: (_host: unknown, options: any) => { const editor = new Editor(options); editors.push(editor); return editor; } } },
   });
+  const view = module.exports.mountMerge(app, (message: unknown) => messages.push(message));
   assert.equal(messages[0].type, 'ready');
-  const send = (message: unknown) => windowListeners.get('message')!({ data: message });
+  const send = (message: unknown) => view.receive(message);
   const button = (label: string) => {
     const result = app.querySelectorAll('button').find(node => node.textContent === label);
     assert.ok(result, `缺少按钮：${label}`); return result;
@@ -216,7 +217,7 @@ test('切换文件保留原草稿，旧恢复和保存响应不能修改新会�
   assert.equal(h.currentEditors()[1].getValue(), 'base\n');
   const input = h.app.querySelectorAll('input')[0];
   let prevented = false;
-  h.documentListeners.get('keydown')!({ target: input, code: 'KeyZ', ctrlKey: true, preventDefault: () => { prevented = true; } });
+  h.app.listeners.get('keydown')![0]({ target: input, code: 'KeyZ', ctrlKey: true, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, false);
   await h.button('采用左侧').click(); await h.button('保存结果并暂存').click();
   const save = h.messages.at(-1);

@@ -21,7 +21,7 @@ export class SnapshotDocuments implements vscode.TextDocumentContentProvider, vs
       scheme: SnapshotDocuments.scheme,
       path: `/${randomUUID()}/${safeName}`,
     });
-    this.documents.set(uri.toString(), contents === null ? '' : decodeText(contents));
+    this.documents.set(uri.toString(), decodeText(contents));
     return uri;
   }
 
@@ -38,7 +38,8 @@ export class SnapshotDocuments implements vscode.TextDocumentContentProvider, vs
   }
 }
 
-function decodeText(contents: Buffer | string): string {
+export function decodeText(contents: Buffer | string | null): string {
+  if (contents === null) return '';
   if (typeof contents === 'string') {
     return contents;
   }

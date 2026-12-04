@@ -3,8 +3,12 @@
   "tasks": [
     {
       "label": "构建 Git GUI Plus",
-      "type": "npm",
-      "script": "build",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "build"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "linux": { "command": "bash", "args": ["scripts/dev.sh", "run", "build"] },
+      "osx": { "command": "bash", "args": ["scripts/dev.sh", "run", "build"] },
       "group": "build",
       "problemMatcher": []
     }

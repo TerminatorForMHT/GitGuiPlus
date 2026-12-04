@@ -1,3 +1,4 @@
+@scope (.merge-app) {
 :root {
   color-scheme: light dark;
 }
@@ -30,7 +31,7 @@ select:focus-visible,
   outline-offset: -2px;
 }
 
-.merge-app {
+:scope {
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -513,4 +514,5 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .stage-notice {
     font-size: 11px;
   }
+}
 }

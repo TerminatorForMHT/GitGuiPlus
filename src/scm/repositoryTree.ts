@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { Branch, ConflictFile, Repository } from '../contracts';
 import type { GitRepositoryService } from '../git/repository';
+import { discoverWorkspace } from '../workspace';
 
 export interface RepositoryNode {
   kind: 'repository';
@@ -43,6 +44,31 @@ export type TreeNode =
   | BranchNode
   | MessageNode;
 
+export interface ActionNode {
+  label: string;
+  description: string;
+  command: string;
+  icon: string;
+}
+
+// 常驻的可点击操作区，不依赖仓库发现成功或是否存在冲突。
+export class ActionsTree implements vscode.TreeDataProvider<ActionNode> {
+  getChildren(element?: ActionNode): ActionNode[] {
+    if (element) return [];
+    return [{label:'打开工作台',description:'本地更改与 Git 日志',command:'gitGuiPlus.openWorkbench',icon:'repo'}];
+  }
+
+  getTreeItem(element: ActionNode): vscode.TreeItem {
+    const item = new vscode.TreeItem(element.label, vscode.TreeItemCollapsibleState.None);
+    item.id = `action:${element.command}`;
+    item.description = element.description;
+    item.tooltip = `${element.label}：${element.description}`;
+    item.iconPath = new vscode.ThemeIcon(element.icon);
+    item.command = { command: element.command, title: element.label, arguments: [] };
+    return item;
+  }
+}
+
 export class RepositoryTree implements vscode.TreeDataProvider<TreeNode>, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<TreeNode | undefined | null>();
   private repositories: Repository[] = [];
@@ -58,9 +84,16 @@ export class RepositoryTree implements vscode.TreeDataProvider<TreeNode>, vscode
   async refresh(): Promise<void> {
     const epoch = ++this.refreshEpoch;
     this.discoveryError = undefined;
-    const folders = vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [];
+    if (!vscode.workspace.isTrusted) {
+      this.repositories = [];
+      this.conflicts.clear();
+      this.branches.clear();
+      this.discoveryError = '请先信任工作区，再读取 Git 仓库。';
+      this.emitter.fire(undefined);
+      return;
+    }
     try {
-      const repositories = await this.git.discover(folders);
+      const repositories = await discoverWorkspace(this.git);
       if (epoch !== this.refreshEpoch) {
         return;
       }
@@ -146,9 +179,14 @@ export class RepositoryTree implements vscode.TreeDataProvider<TreeNode>, vscode
         const item = new vscode.TreeItem(element.branch.name);
         item.id = `branch:${element.repository.id}:${element.branch.ref}`;
         item.description = `${element.branch.current ? '当前 · ' : ''}${element.branch.objectId.slice(0, 8)}`;
-        item.tooltip = `${element.branch.ref}\n右键选择“Compare with Current”`;
+        item.tooltip = `${element.branch.ref}\n点击与当前提交比较；比较不会切换分支或修改文件。`;
         item.iconPath = new vscode.ThemeIcon(element.branch.current ? 'git-branch' : 'git-commit');
         item.contextValue = 'gitGuiPlus.branch';
+        item.command = {
+          command: 'gitGuiPlus.compareWithCurrent',
+          title: '与当前提交比较',
+          arguments: [element],
+        };
         return item;
       }
       case 'message': {
@@ -172,7 +210,7 @@ export class RepositoryTree implements vscode.TreeDataProvider<TreeNode>, vscode
       }
       return this.repositories.length
         ? this.repositories.map(repository => ({ kind: 'repository', repository }))
-        : [{ kind: 'message', label: '当前工作区没有本地 Git 仓库' }];
+        : [{ kind: 'message', label: '未发现 Git 仓库，请点击上方“打开仓库文件夹”' }];
     }
     switch (element.kind) {
       case 'repository':

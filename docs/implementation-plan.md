@@ -12,7 +12,7 @@
 | `src/git/` | 仓库发现、Git 子进程与取消、状态读取、合并写回/暂存/中止、提交分叉与日志、提交/工作树快照、差异与 Patch |
 | `src/domain/` | Git 快照、统一变更块模型、文件队列、全局操作历史、合并数据生成、提交/文件对比状态；不依赖 VS Code |
 | `src/webviews/` | 合并 UI、文件队列、对比提交/文件双视图、编辑器对齐、查看设置、键盘与焦点、主题、Worker 消息适配 |
-| `tests/` | 领域单测、带临时 Git 仓库的集成测试、VS Code 扩展端到端验证 |
+| `tests/`、`extension-tests/`、`scripts/` | 领域/控制器单测、真实 Git 集成测试、隔离演示、VSIX 校验与真实 VS Code 宿主自动化 |
 
 扩展宿主拥有仓库上下文与写操作授权。Webview 只拿到展示数据，用受校验的命令协议沟通。所有命令都从当前信任状态出发；仓库标识、路径和提交 ID 由宿主校验，不接受 Webview 构造的 Git 命令或仓库绝对路径。子进程用参数数组，不经 shell；文件路径使用 `--` 与 literal pathspec，状态、文件名列表优先解析 NUL 数据。拒绝越界路径、不可无损解码的路径及写入目标的符号链接或越界父目录。Webview CSP 默认拒绝外部来源，通过本地受限的资源路径加载脚本、样式、worker；代码与路径按文本渲染。
 
@@ -82,6 +82,7 @@
 ## 6. 当前实现进度
 
 - 阶段 1 已落地：扩展骨架、仓库/分支树、冲突 Stage 快照、固定 A→B 分支比较与独有提交计数、完整 Diff URI、临时仓库集成测试。
+- 0.1.1 补齐独立 GUI 入口：活动栏容器与本地 SVG、常驻中文操作树、仓库视图标题工具栏、状态栏；分支／冲突单击直接打开面板。空仓库和未信任工作区保留操作说明，但未信任时不执行 Git；授予信任后刷新仓库。
 - 阶段 2 主闭环已接入：`src/domain/merge.ts` 提供行级 Myers、全部变更块和草稿事务；`mergeWorker.ts` 由宿主 Node Worker 计算，预算超限回退整文件显式决策，无 Base 时也不猜测区间。
 - 合并界面支持左/右/双方/Base、全部/单侧无冲突应用、整份/剩余策略与预览确认、统一撤销/重做、块搜索/过滤、同步滚动和只存在于视图的高度填充。手动编辑采用保守的整份复核模式：全部块重新待确认，确认整份结果后才能保存，撤销或重置可回到块模式；暂未实现局部 tracked-range 手动复核。
 - 宿主验证会话、快照、完整块 ID 和工作区信任后进行原生二次确认。写回服务重新比较 HEAD、完整索引条目、操作元数据与磁盘散列，拒绝 dirty 文档、链接路径、混合行尾和 Git 自定义编码/过滤器。UTF-8/BOM/行尾取自磁盘文件，末尾换行取自结果；写后校验字节与当前文件的 Stage 0 对象。
@@ -90,4 +91,9 @@
 - 实际消息为 `mergeSnapshot`、`mergeDraftRestored`、`mergeDraftStale`、`retainMergeDraft`、`discardMergeDraft`、`applyMergeResult`、`mergeSaved` 和 `mergeSaveCancelled` 等。草稿决策在 Webview 本地执行，宿主只接受受限保存/保留/复制协议，不接受通用 Git 命令。
 - 已补充领域/Worker、历史容量、协议、Webview 与宿主控制器测试，及真实 Git 中的 Merge/Rebase/add-add、单文件暂存、CRLF/BOM、外部状态变化、链接、filter 和写入/暂存故障注入测试。DOM/Monaco/VS Code API 替身只验证控制器，不替代真实窗口验收；可用 `.vscode/launch.json` 与 `tasks.json` 在正常 Node/npm 环境启动开发宿主。
 
-阶段 2 仍未整体验收：完整文件队列状态、全部可重绑命令及原生中止尚待补齐。阶段 3/4 的交换分支、Patch、选择性应用、简单冲突和版本两两比较等未开放。真实 VS Code 窗口、键盘/焦点、主题、性能目标及跨平台验证尚未完成。
+- 工具链与交付流程已接入：工作区私有 Node 22/npm、生产压缩构建、实际打入运行包的第三方许可证收集、VSIX 白名单与 ZIP/版本/活动栏图标和 GUI 贡献/Worker/CSS 资源及构建字节校验，输出安装包和 SHA256。项目自身许可证尚未选择，此包用于本地开发测试，不自动提交、推送或发布 Marketplace。
+- `scripts/demo-repo.mjs` 每次新建四仓库隔离工作区，覆盖 Merge、Rebase、add/add 和干净分支比较；拒绝覆盖已有目录，隔离外部 Git 环境/配置和钩子，不在项目仓库制造冲突。
+- `extension-tests/suite.ts` 在官方 VS Code 1.105.0 宿主验证真实 API。开发模式已通过激活、树/快照、运行包 Worker、完整 Diff、Webview 标签打开/切换和 dirty 文档/单文件 BOM/CRLF 写回暂存测试；VSIX 模式从独立安装目录加载被测插件，报告明确标注模式与路径，不使用开发源码冒充安装包。Linux 无桌面通过 Xvfb 启动；测试报告不声称验证了完整 Webview 视觉或原生保存确认的用户交互。
+- `extension-tests/gui.ts` 仅连接测试启动器隔离宿主的本机 Electron 调试端口，通过真实鼠标事件验证活动栏、中文操作行、分支／冲突选择和状态栏，生成 GUI 截图。`test:gui` 覆盖开发模式，`test:vsix` 覆盖安装模式；报告以 `guiEntryVerified` 单独标记入口验证，不将其等同于完整 Webview 交互验收。
+
+阶段 2 仍未整体验收：完整文件队列状态、全部可重绑命令及原生中止尚待补齐。阶段 3/4 的交换分支、Patch、选择性应用、简单冲突和版本两两比较等未开放。键盘/焦点、主题、性能目标及 Windows/macOS 跨平台验证尚未完成。

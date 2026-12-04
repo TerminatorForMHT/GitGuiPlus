@@ -1,3 +1,4 @@
+@scope (.compare-app) {
 :root {
   color-scheme: light dark;
 }
@@ -38,7 +39,7 @@ button:disabled {
   opacity: 0.5;
 }
 
-.compare-app {
+:scope {
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -627,4 +628,5 @@ button:disabled {
   .diff-header {
     align-items: flex-start;
   }
+}
 }
