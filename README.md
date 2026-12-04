@@ -7,21 +7,21 @@
 VSCode 原生 Git 体验侧重于 *Inspect（检查）*，而 JetBrains 侧重于 *Resolve（解决）*。本插件的设计重心必须转移到后者。
 
 ### 1.1 核心交互范式
-- **三栏布局 (Three-Pane Layout)**：这是 JetBrains 合并工具的标志。左侧为当前分支（Local/Base），右侧为传入分支（Incoming/Remote），**中间为最终合并结果（Result/Merged）**。
-- **显式操作块 (Explicit Action Blocks)**：每一个差异块（Hunk）都不是静态的高亮，而是带有可点击的操作按钮（Accept Left, Accept Right, Accept Both, Ignore）。
+- **三栏布局 (Three-Pane Layout)**：这是 JetBrains 合并工具的标志。左侧为当前操作中的本地版本（Local/Current），右侧为待合入版本（Incoming/Remote），**中间为最终合并结果（Result/Merged）**；Base 是双方共同祖先，不与左侧混为一谈。
+- **显式操作块 (Explicit Action Blocks)**：每一个差异块（Change Block）都不是静态的高亮，而是带有可点击的操作按钮（Accept Left, Accept Right, Accept Both, Ignore）。
 - **非破坏性预览**：在用户点击确认之前，所有的修改都在中间的 Result 面板中以"待应用"的状态展示，允许用户在提交前反复调整。
 
 ---
 
 ## 2. 功能模块一：JetBrains 风格三向合并编辑器 (The Merge Tool)
 
-这是解决文件冲突的终极武器。当执行 Pull、Merge、Rebase 产生冲突时，自动唤起此编辑器。
+这是解决文件冲突的核心工具。当 Pull、Merge、Rebase 等操作产生冲突时，自动检测并更新冲突文件队列，通过通知和 SCM 入口提供打开操作，不抢占当前编辑焦点。
 
 ### 2.1 界面布局规范
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│  🔍 Search conflicts      [Previous ▲] [Next ▼]      [Apply All] [Abort]     │
+│  🔍 Search conflicts      [Previous ▲] [Next ▼]   [Save & Stage] [Abort]     │
 ├───────────────────┬───────────────────────────┬───────────────────────────────┤
 │ ◄ Local (Current) │       MERGED RESULT       │ Incoming (Remote) ►           │
 │   emp_fix_func    │                           │    origin/master              │
@@ -49,10 +49,10 @@ VSCode 原生 Git 体验侧重于 *Inspect（检查）*，而 JetBrains 侧重�
 
 ### 2.2 详细交互逻辑
 
-#### A. 差异块（Conflict Hunk）的处理
+#### A. 变更块与冲突块的处理
 在 JetBrains 中，冲突不是简单的红绿高亮，而是一个个独立的"卡片"。
 - **视觉表现**：在 Left 和 Right 面板中，发生冲突的代码段被包裹在一个带有圆角的边框内。背景色区分来源（例如：左侧淡蓝表示你的修改，右侧淡绿表示传入的修改）。
-- **中间面板（Result）**：默认显示 Base 版本（如果存在）或者留空，并在该位置悬浮一个**操作菜单（Action Menu）**。
+- **中间面板（Result）**：无冲突内容按当前决策进入结果；尚未解决的冲突位置默认显示 Base（如果存在）或者留空，并提供**操作菜单（Action Menu）**。
 - **操作菜单选项**：
   - `>> Accept Left`：将左侧代码写入中间结果，右侧对应区块标记为已解决（变灰或消失）。
   - `<< Accept Right`：将右侧代码写入中间结果。
@@ -60,17 +60,25 @@ VSCode 原生 Git 体验侧重于 *Inspect（检查）*，而 JetBrains 侧重�
   - `✕ Ignore`：跳过此冲突，保持原样（通常用于 Base 版本）。
   - `✎ Manual Edit`：允许用户直接在中间面板的光标处进行自由编辑。
 
-#### B. 导航与全局控制
+#### B. 导航、无冲突修改与全局控制
+- **统一变更块**：除冲突外，也显示左侧/右侧无冲突修改和双方相同修改；默认显示全部变更，可切换为仅未解决冲突。自动合并的块仍能逐块审查、恢复 Base 或撤销。
+- **无冲突操作**：提供 `Apply All Non-Conflicting`、`Apply Left Non-Conflicting`、`Apply Right Non-Conflicting`，分别应用全部、仅左侧或仅右侧的无冲突修改。它们只修改中间草稿，不处理冲突，也不写磁盘。
+- **简单冲突**：P1 对同行不同位置等可确定组合的简单冲突提供 `Resolve Simple Conflicts`；必须预览、可撤销，无法确定时禁用，不进行语义猜测。
 - **顶部工具栏**：
-  - `[Previous ▲] [Next ▼]`：快速跳转到上一个/下一个未解决的冲突块。解决一个少一个计数器。
-  - `[Apply All]`：一键将所有剩余的冲突按默认策略（通常是保留双方或提示）处理。
-  - `[Abort]`：放弃本次合并，回滚文件状态。
-- **滚动同步**：三个面板必须严格绑定滚动条。滚动左侧，中间和右侧必须像素级同步。
+  - `[Previous ▲] [Next ▼]`：在全部变更或未解决冲突中导航；到文件末尾时提示是否进入下一份文件。
+  - `[Save & Stage]`：中文为“保存结果并暂存”。若仍有未解决块，必须显式选择无默认值的批量策略并预览；成功后只写回并暂存当前文件，不提交、不继续 Rebase。
+  - `[Abort]`：独立危险操作，二次确认后才中止当前已识别的 Git 操作。
+- **滚动同步**：三个面板默认按变更块语义对齐并同步垂直滚动；可临时解除同步。补齐高度只存在于视图层，不写入正文。
 
-#### C. 技术实现关键点 (给开发的备注)
-- **不能使用原生 Diff**：VSCode 原生 `vscode.diff` 只有两栏且只读。必须使用 `vscode.window.createWebviewPanel` 或注册 `CustomTextEditor`。
-- **Diff 算法库**：需要在 Webview 内部引入高性能 diff 库（如 `diff-match-patch` 或 `myers-diff`），自行计算 Left vs Base 和 Right vs Base 的差异，然后渲染成三个独立的 Monaco Editor 实例。
-- **状态管理**：Webview 需要维护一个复杂的 State，记录每个 Hunk 的解决状态（Resolved/Unresolved），并在用户点击 Apply 时，将三个编辑器的内容拼接生成最终的 File Content，通过 `vscode.workspace.fs.writeFile` 写回磁盘。
+#### C. 文件队列与操作历史
+- **冲突文件队列**：每份文件显示待解决数、草稿、待复核、已暂存、已写入未暂存、过期和错误状态。支持整份采用一侧和下一未解决文件；整份采用仍先形成草稿，保存成功后才建议切换文件。
+- **全局撤销/重做**：块决策、无冲突批量应用、简单冲突、手动编辑和重置草稿共享同一时间线，文本、块状态、计数和文件队列同步回退。保存成功后不通过 Undo 隐式再次写盘。
+- **版本两两比较**：P1 可只读比较 Base、左侧、右侧和中间结果，返回后恢复草稿、光标与滚动位置。
+
+#### D. 技术实现关键点 (给开发的备注)
+- **不能使用原生 Diff 实现三栏合并**：使用 `vscode.window.createWebviewPanel` 或注册 `CustomTextEditor`，渲染三个独立的 Monaco Editor 实例；完整两栏 Diff 仍可复用 `vscode.diff`。
+- **Diff 算法库**：引入高性能 Diff 库，在本地 Worker 中计算 Left vs Base 和 Right vs Base；P1 的简单冲突组合同样放在 Worker 中，不能阻塞渲染线程。
+- **状态管理**：领域模型统一记录无冲突块、相同修改和冲突块，并以事务维护全局 Undo/Redo。保存时序列化中间结果编辑器，而非拼接三个编辑器；通过 `vscode.workspace.fs.writeFile` 写回后只暂存当前路径。
 
 ---
 
@@ -108,19 +116,25 @@ JetBrains 的 "Compare with Branch" 不仅仅是列出文件，它提供了一�
 
 ### 3.3 核心交互细节
 
-1.  **文件状态图标化**：
-    - `(M)` Modified：黄色/橙色图标。
-    - `(A)` Added：绿色加号图标。
-    - `(D)` Deleted：红色减号图标。
-    - `(C)` Conflict：如果对比时发现潜在冲突，显示警告图标。
-2.  **右侧 Inline Preview**：
-    - 点击左侧文件树，右侧**不打开新标签页**，而是在当前 Panel 右侧直接渲染一个精简版的 Diff View。
-    - 这个 Diff View 应该是**只读的、紧凑的**，只显示变更的行及其上下文（Context Lines = 3）。
-3.  **批量操作能力 (JetBrains 精髓)**：
-    - 在文件树上方提供复选框或批量操作栏。
-    - 用户可以勾选多个文件，然后右键选择：
-      - `Cherry-pick selected files`：仅将这些文件的差异应用到当前工作区（高级功能，底层调用 `git checkout <branch> -- <files>`）。
-      - `Create Patch from selection`：将选中的文件差异导出为 `.patch` 文件。
+1. **文件状态图标化**：
+   - `(M)` Modified：黄色/橙色图标。
+   - `(A)` Added：绿色加号图标。
+   - `(D)` Deleted：红色减号图标。
+   - `(C)` Conflict：只标记已经确认的冲突，不从普通两提交 Diff 推断潜在冲突。
+2. **右侧 Inline Preview**：
+   - 点击左侧文件树，右侧**不打开新标签页**，而是在当前 Panel 右侧直接渲染一个精简版的 Diff View。
+   - 这个 Diff View 应该是**只读的、紧凑的**，只显示变更的行及其上下文（Context Lines = 3）。
+3. **批量操作能力 (JetBrains 精髓)**：
+   - 在文件树上方提供复选框或批量操作栏；文件预览选择与批处理勾选互不影响。
+   - `Create Patch from selection`：将固定 A→B 快照中选中文件的差异导出为 `.patch`，不修改 Git 状态。
+   - `Apply selected changes`（P1）：通过 `git apply --check` 和 `git apply` 只修改工作区，不暂存、不提交。它不是提交级 cherry-pick，也不得用会改动索引的 `git checkout <branch> -- <files>` 代替。
+
+### 3.4 提交维度、方向与工作树
+
+- **提交 / 变更文件双视图**：提交视图默认列出目标 B 独有提交，可切换为当前 A 独有提交，并显示领先/落后计数；文件视图始终展示完整 A→B 差异，选中提交不会改变文件比较范围。
+- **交换分支**：显式交换 A/B 后创建新快照，清空旧勾选与预览，避免把旧 Patch 误用于反方向。
+- **与工作树比较**（P1）：独立只读模式，用于检查目标分支与本地未提交状态的差异；首版不提供从该模式导出或应用。
+- **Diff 审查能力**：完整 Diff 使用 VS Code 差异编辑器提供并排/内联、搜索等能力；面板预览 P1 增加路径过滤、差异文本搜索、行/词/字符高亮、空白策略、折叠未变更片段及上一/下一差异、上一/下一文件。显示设置不得影响导出或应用内容。
 
 ---
 
@@ -129,19 +143,23 @@ JetBrains 的 "Compare with Branch" 不仅仅是列出文件，它提供了一�
 为了真正达到 JetBrains 的流畅度，必须在细节上下功夫：
 
 ### 4.1 键盘优先 (Keyboard Centric)
-JetBrains 用户极度依赖键盘。所有操作必须有快捷键：
-- `Alt + ↑ / ↓`：在冲突块之间跳转。
+JetBrains 用户极度依赖键盘。所有核心操作都必须有命令入口并允许重绑：
+- `Alt + ↑ / ↓`：按当前过滤条件在全部变更或未解决冲突之间跳转。
 - `Ctrl + Alt + Y` (Win) / `Cmd + Option + Y` (Mac)：Accept Left。
 - `Ctrl + Alt + Z` (Win) / `Cmd + Option + Z` (Mac)：Accept Right。
-- `Esc`：关闭合并工具/对比面板。
+- Undo/Redo 遵循 VS Code 默认键位，覆盖块决策、批量操作和手动编辑。
+- 上一/下一文件、Accept Both、保留 Base、重置草稿和完整 Diff 也注册为命令，不能只支持鼠标。
+- `Esc`：先退出菜单/对话框或手动编辑态，再触发安全关闭；快捷键不全局覆盖输入框和其他编辑器。
 
 ### 4.2 智能感知与防呆
-- **自动检测冲突**：在执行 Pull/Merge 后，插件应自动扫描 `git status`，如果发现 `UU` (Unmerged) 状态的文件，主动弹出 Notification："检测到 3 个文件存在冲突，是否打开合并工具？"
-- **Base 版本获取**：在做三向合并时，必须能获取到 `Ours`, `Theirs`, `Base` 三个版本的内容。如果 Git 没有提供 Base（例如某些 squash merge 场景），UI 上应明确提示 "Two-way merge mode" 并隐藏 Base 相关逻辑。
+- **自动检测冲突**：在扩展激活、Git 状态变动和执行命令后扫描 `git ls-files -u -z`，覆盖 `UU` 之外的未合并 Stage 组合，并识别 Merge、Rebase、Cherry-pick 操作上下文。
+- **Base 版本获取**：在做三向合并时读取 Stage 1/2/3 的 Base、左、右版本。Stage 1 缺失时明确提示 "Two-way merge mode"，禁用保留 Base 和简单三向组合，不把空文件误当成缺失 Base。
+- **外部变更保护**：HEAD、索引 Stage、磁盘文件或 Git 操作身份变化后将当前文件标为过期；保留草稿供复制，但禁止直接覆盖新版本。
+- **焦点与反馈**：切换文件、撤销、保存和关闭对话框后恢复合理焦点；文件队列、未解决计数、已写入未暂存和过期状态不能只通过 Toast 短暂表达。
 
 ### 4.3 性能要求
-- **大文件处理**：对于超过 1000 行的文件，Diff 计算不能在 UI 线程进行。必须使用 Web Worker 或在 Extension Host 后台计算好 Hunk 列表，再传给 Webview 渲染。
-- **虚拟滚动**：三个 Monaco Editor 必须开启虚拟化，否则加载 10k 行代码会导致页面卡死。
+- **大文件处理**：行级 Diff 和字符级简单冲突计算必须在本地 Worker 中进行；超过 1000 行的文件不得在 UI 线程计算。变更块模型生成后再传给 Webview 渲染。
+- **虚拟化与按需加载**：Monaco 只渲染可见行，提交日志分页加载，分支树按需展开，Diff 预览按选择去抖并支持取消，避免日志或大文件阻塞首个可交互界面。
 
 ---
 
@@ -149,9 +167,23 @@ JetBrains 用户极度依赖键盘。所有操作必须有快捷键：
 
 | 特性 | VSCode 原生 Git | Git GUI Plus (本设计) | JetBrains IDE |
 | :--- | :--- | :--- | :--- |
-| **合并视图** | 双栏 (Left vs Right)，无中间结果栏 | **三栏 (Left vs Result vs Right)**，带操作按钮 | 三栏，带操作按钮 |
-| **冲突解决** | 手动编辑文本，或使用 CodeLens (Accept Current/Incoming) | **可视化 Block 操作**，点击按钮即生效，实时预览结果 | 可视化 Block 操作 |
-| **分支对比** | 打开 Source Control 面板看文件列表，点文件开新 Diff Tab | **专用对比 Panel**，左侧树状列表，右侧 Inline 预览，支持 Cherry-pick | 专用 Compare Window |
-| **多仓库管理** | 需切换 Workspace 或在 SCM 面板下拉选择 | **统一侧边栏树形结构**，颜色标识，一键展开所有分支 | Project 视图 + Git Log |
-| **操作反馈** | 底部 Status Bar 小字提示 | **Toast 通知 + 面板内状态实时更新** | 底部事件日志 + 弹窗 |
+| **合并视图** | 双栏 (Left vs Right)，无中间结果栏 | **三栏 (Left vs Result vs Right)**，显示全部变更并支持仅冲突过滤 | 三栏合并与变更导航 |
+| **无冲突修改** | 主要由 Git 自动合并，缺少块级审查 | 全部/单侧应用、逐块恢复和撤销，只影响草稿 | 全部/单侧应用无冲突修改 |
+| **冲突解决** | 手动编辑文本，或使用 CodeLens (Accept Current/Incoming) | **可视化 Block 操作**、全局 Undo/Redo、文件队列；P1 简单冲突组合 | Block 操作、简单冲突组合、Undo/Redo |
+| **分支对比** | 打开 Source Control 面板看文件列表，点文件开新 Diff Tab | **提交/文件双视图**、领先/落后、交换分支、Inline/完整 Diff、Patch 与选择性应用 | 独有提交、交换基准、文件 Diff、工作树比较 |
+| **多仓库管理** | 需切换 Workspace 或在 SCM 面板下拉选择 | **统一侧边栏树形结构**，每个面板绑定明确仓库 | Project 视图 + Git Log |
+| **操作反馈** | 底部 Status Bar 小字提示 | **Toast + 面板状态 + 文件级草稿/错误/过期反馈** | 底部事件日志 + 弹窗 |
+
+---
+
+## 6. 本地构建与验证
+
+```powershell
+npm install
+npm run check
+```
+
+实现代码从 `src/extension.ts` 激活，Git 只读能力位于 `src/git/`，SCM 树位于 `src/scm/`，面板宿主位于 `src/panels/`，浏览器端位于 `src/webviews/`。构建产物输出到 `dist/` 与 `media/`，Monaco 和 Worker 均本地打包。
+
+阶段 1 只开放仓库、分支、冲突索引、三份文本快照和分支 Diff 的读取与预览；合并决策、写回、暂存、中止、Patch 导出及应用选中变更保持禁用，直至对应阶段的安全校验和测试完成。
 
