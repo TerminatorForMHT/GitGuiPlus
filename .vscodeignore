@@ -1,0 +1,10 @@
+.git/**
+.gitignore
+.vscode/**
+src/**
+tests/**
+scripts/**
+out/**
+node_modules/**
+**/*.map
+**/*.ts

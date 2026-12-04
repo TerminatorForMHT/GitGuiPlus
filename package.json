@@ -1,0 +1,102 @@
+{
+  "name": "git-gui-plus",
+  "displayName": "Git GUI Plus",
+  "description": "JetBrains-style three-way merge and structured branch comparison for VS Code.",
+  "version": "0.1.0",
+  "publisher": "git-gui-plus",
+  "private": true,
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Git GUI Plus reads local repositories and requires a trusted workspace."
+    }
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "views": {
+      "scm": [
+        {
+          "id": "gitGuiPlus.repositories",
+          "name": "Git GUI Plus",
+          "visibility": "visible"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "gitGuiPlus.refresh",
+        "title": "Git GUI Plus: Refresh Repositories",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "gitGuiPlus.openMerge",
+        "title": "Git GUI Plus: Open Merge Tool",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "gitGuiPlus.compareWithCurrent",
+        "title": "Git GUI Plus: Compare with Current",
+        "icon": "$(git-compare)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "gitGuiPlus.refresh",
+          "when": "view == gitGuiPlus.repositories",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "gitGuiPlus.openMerge",
+          "when": "view == gitGuiPlus.repositories && viewItem == gitGuiPlus.conflict",
+          "group": "inline"
+        },
+        {
+          "command": "gitGuiPlus.compareWithCurrent",
+          "when": "view == gitGuiPlus.repositories && viewItem == gitGuiPlus.branch",
+          "group": "inline"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Git GUI Plus",
+      "properties": {
+        "gitGuiPlus.merge.autoApplyNonConflicting": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically apply non-conflicting changes when a merge session opens. Reserved for the merge editor milestone."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "compile": "tsc -p tsconfig.json",
+    "test": "npm run compile && node --test out/tests",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
+  "dependencies": {
+    "monaco-editor": "^0.58.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/vscode": "1.105.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}
